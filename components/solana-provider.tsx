@@ -2,15 +2,10 @@
 
 import { useMemo, useState } from 'react'
 import { RpcSettingsContext, type RpcSettings } from '@/components/rpc-settings'
-import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react'
-import { WalletModalProvider } from '@solana/wallet-adapter-react-ui'
-import { PhantomWalletAdapter } from '@solana/wallet-adapter-wallets'
-import '@solana/wallet-adapter-react-ui/styles.css'
 
 const DEFAULT_RPC_URL = 'https://solana-rpc.publicnode.com'
 
 export function SolanaProvider({ children }: { children: React.ReactNode }) {
-  const wallets = useMemo(() => [new PhantomWalletAdapter()], [])
   const [rpcUrl, setRpcUrl] = useState(DEFAULT_RPC_URL)
   const [rpcDraft, setRpcDraft] = useState(DEFAULT_RPC_URL)
   const [rpcError, setRpcError] = useState('')
@@ -35,13 +30,5 @@ export function SolanaProvider({ children }: { children: React.ReactNode }) {
 
   const settings = useMemo(() => ({ rpcUrl, rpcDraft, rpcError, setRpcDraft, applyRpcUrl }), [rpcUrl, rpcDraft, rpcError])
 
-  return (
-    <RpcSettingsContext.Provider value={settings}>
-      <ConnectionProvider endpoint={rpcUrl}>
-        <WalletProvider wallets={wallets} autoConnect={false}>
-          <WalletModalProvider>{children}</WalletModalProvider>
-        </WalletProvider>
-      </ConnectionProvider>
-    </RpcSettingsContext.Provider>
-  )
+  return <RpcSettingsContext.Provider value={settings}>{children}</RpcSettingsContext.Provider>
 }
