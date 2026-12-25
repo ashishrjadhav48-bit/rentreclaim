@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConnection, useWallet } from '@solana/wallet-adapter-react'
 import { useWalletModal } from '@solana/wallet-adapter-react-ui'
 import {
@@ -14,7 +14,9 @@ import {
   Transaction,
   LAMPORTS_PER_SOL,
 } from '@solana/web3.js'
-import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleHelp, ExternalLink, LoaderCircle, LockKeyhole, RefreshCw, ShieldCheck, Wallet } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleHelp, ExternalLink, LoaderCircle, LockKeyhole, RefreshCw, ShieldCheck, Sparkles, Volume2, VolumeX, Wallet } from 'lucide-react'
+import { useRpcSettings } from '@/components/rpc-settings'
+import { useCelebrations } from '@/components/use-celebrations'
 
 type ReclaimableAccount = {
   address: PublicKey
@@ -22,8 +24,6 @@ type ReclaimableAccount = {
   programName: 'Token' | 'Token-2022'
   mint: string
   lamports: number
-  decimals: number
-  symbol: string
 }
 
 const FEE_WALLET = new PublicKey('4KaD28yvTz23PPYdE3j6C6YTT4BYA4v8KUXF3uuhSZAz')
@@ -45,8 +45,46 @@ function shortKey(key: string, start = 5, end = 5) {
 
 export function RentReclaimer() {
   const { connection } = useConnection()
-  const { publicKey, connected, connecting, wallet, sendTransaction, disconnect } = useWallet()
+  const { publicKey, connected, connecting, sendTransaction, disconnect, select } = useWallet()
   const { setVisible } = useWalletModal()
+  const { rpcUrl, rpcDraft, rpcError, setRpcDraft, applyRpcUrl } = useRpcSettings()
+  const { muted, setMuted, toast, armAudio, celebrate } = useCelebrations()
+  const previousConnected = useRef(connected)
+  const adapterModalOpened = useRef(false)
+
+  useEffect(() => {
+    if (connected && !previousConnected.current) {
+      celebrate('Wallet connected', 'Phantom is connected. Let’s find your locked SOL.')
+    }
+    previousConnected.current = connected
+  }, [connected, celebrate])
+
+  const connectWithFallback = useCallback(() => {
+    armAudio()
+    setNotice('')
+    adapterModalOpened.current = false
+    const modalObserver = new MutationObserver(() => {
+      if (document.querySelector('[role="dialog"]')) adapterModalOpened.current = true
+    })
+    modalObserver.observe(document.body, { childList: true, subtree: true })
+    setVisible(true)
+    window.setTimeout(async () => {
+      modalObserver.disconnect()
+      if (connected || adapterModalOpened.current || document.querySelector('[role="dialog"]')) return
+      const phantom = (window as Window & { solana?: { isPhantom?: boolean; connect: () => Promise<unknown> } }).solana
+      if (!phantom?.isPhantom) {
+        setNotice('Phantom was not detected. Install or unlock the Phantom extension, then try again.')
+        return
+      }
+      try {
+        select('Phantom' as NonNullable<Parameters<typeof select>[0]>)
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+        await phantom.connect()
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : 'Phantom connection was cancelled or failed.')
+      }
+    }, 350)
+  }, [armAudio, connected, select, setVisible])
   const [accounts, setAccounts] = useState<ReclaimableAccount[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [scanning, setScanning] = useState(false)
@@ -69,6 +107,7 @@ export function RentReclaimer() {
 
   const scan = useCallback(async () => {
     if (!publicKey) return
+    armAudio()
     setScanning(true)
     setNotice('')
     setAccounts([])
@@ -92,32 +131,12 @@ export function RentReclaimer() {
 
           const mint = parsed?.mint as string | undefined
           if (!mint) return null
-          let symbol = 'Token'
-          try {
-            const mintInfo = await connection.getParsedAccountInfo(new PublicKey(mint), 'confirmed')
-            const mintParsed = (mintInfo.value?.data as { parsed?: { info?: { decimals?: number } } } | null)?.parsed?.info
-            if (typeof mintParsed?.decimals === 'number') {
-              return {
-                address: pubkey,
-                program: id,
-                programName: name,
-                mint,
-                lamports: account.lamports,
-                decimals: mintParsed.decimals,
-                symbol,
-              }
-            }
-          } catch {
-            // The account remains eligible even when optional mint metadata cannot be read.
-          }
           return {
             address: pubkey,
             program: id,
             programName: name,
             mint,
             lamports: account.lamports,
-            decimals: tokenAmount?.decimals ?? 0,
-            symbol,
           }
         }))
       }))
@@ -127,12 +146,23 @@ export function RentReclaimer() {
       setSelected(new Set(found.map((account) => account.address.toBase58())))
       setScanDone(true)
       setNotice(found.length ? `Found ${found.length} empty account${found.length === 1 ? '' : 's'} eligible to close.` : 'No eligible empty token accounts found.')
+      const foundRent = found.reduce((sum, account) => sum + account.lamports, 0)
+      if (foundRent > 0) celebrate('SOL found!', `${found.length} empty account${found.length === 1 ? '' : 's'} can return ${sol(foundRent)} SOL before fees.`)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not scan token accounts. Please try again.')
     } finally {
       setScanning(false)
     }
-  }, [connection, publicKey])
+  }, [armAudio, celebrate, connection, publicKey])
+
+  const updateRpcEndpoint = () => {
+    if (applyRpcUrl()) {
+      setAccounts([])
+      setSelected(new Set())
+      setScanDone(false)
+      setNotice('RPC updated. Scan again to fetch fresh account data from this endpoint.')
+    }
+  }
 
   const toggleAccount = (address: string) => {
     setSelected((current) => {
@@ -145,6 +175,7 @@ export function RentReclaimer() {
 
   const reclaim = async () => {
     if (!publicKey || !selectedAccounts.length || !sendTransaction) return
+    armAudio()
     setReclaiming(true)
     setCompleted(0)
     setNotice('')
@@ -184,6 +215,7 @@ export function RentReclaimer() {
         if (confirmation.value.err) throw new Error(`Transaction ${shortKey(signature)} failed on-chain.`)
         confirmedCount += batch.length
         setCompleted(confirmedCount)
+        celebrate('Rent reclaimed!', `${batch.length} account${batch.length === 1 ? '' : 's'} confirmed · ${sol(batchRent - batchFee)} SOL returned after the platform fee.`)
       }
       setNotice(`Done. ${confirmedCount} account${confirmedCount === 1 ? '' : 's'} closed successfully. Net rent returned: ${sol(net)} SOL.`)
       await scan()
@@ -198,6 +230,13 @@ export function RentReclaimer() {
 
   return (
     <main className="min-h-screen bg-background text-foreground">
+      {toast && (
+        <div key={toast.id} role="status" aria-live="polite" className="celebration-toast">
+          <span className="celebration-toast-icon"><Sparkles size={18} /></span>
+          <span className="min-w-0"><span className="block text-sm font-semibold">{toast.title}</span><span className="mt-0.5 block text-xs leading-5 text-muted-foreground">{toast.message}</span></span>
+          <span className="celebration-toast-sheen" aria-hidden="true" />
+        </div>
+      )}
       <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-5 sm:px-8">
         <header className="flex h-[76px] items-center justify-between border-b border-border">
           <a href="#top" className="flex items-center gap-3" aria-label="Reclaim home">
@@ -211,7 +250,7 @@ export function RentReclaimer() {
                 <span className="wallet-dot" />{walletLabel}<ChevronDown size={14} />
               </button>
             ) : (
-              <button className="wallet-button" onClick={() => setVisible(true)} disabled={connecting}>
+              <button className="wallet-button" onClick={connectWithFallback} disabled={connecting}>
                 <Wallet size={15} />{connecting ? 'Connecting…' : 'Connect wallet'}
               </button>
             )}
@@ -238,12 +277,50 @@ export function RentReclaimer() {
           </div>
 
           <section className="reclaim-panel" aria-label="Wallet rent recovery">
-            <div className="flex items-start justify-between gap-3">
+            <div className="rpc-settings">
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="solana-rpc" className="panel-kicker">SOLANA RPC ENDPOINT</label>
+                <span className="rpc-active">ACTIVE · {new URL(rpcUrl).hostname}</span>
+              </div>
+              <div className="mt-2 flex gap-2">
+                <input
+                  id="solana-rpc"
+                  className="rpc-input"
+                  type="url"
+                  inputMode="url"
+                  autoComplete="url"
+                  value={rpcDraft}
+                  onChange={(event) => setRpcDraft(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); updateRpcEndpoint() } }}
+                  aria-invalid={Boolean(rpcError)}
+                  aria-describedby={rpcError ? 'rpc-error' : 'rpc-help'}
+                />
+                <button className="rpc-apply" type="button" onClick={updateRpcEndpoint} disabled={rpcDraft.trim() === rpcUrl}>
+                  Apply
+                </button>
+              </div>
+              <p id={rpcError ? 'rpc-error' : 'rpc-help'} className={`mt-1.5 text-[10px] leading-4 ${rpcError ? 'rpc-error' : 'text-muted-foreground'}`}>
+                {rpcError || 'Use a trusted Mainnet RPC. Custom endpoints can improve availability.'}
+              </p>
+            </div>
+            <div className="mt-5 flex items-start justify-between gap-3">
               <div>
                 <p className="panel-kicker">YOUR RECOVERABLE RENT</p>
                 <p className="mt-2 text-[34px] font-semibold tracking-[-0.055em] tabular-nums">{sol(reclaimable)} <span className="text-base font-medium text-muted-foreground">SOL</span></p>
               </div>
-              <span className={`status-chip ${scanDone ? 'status-ready' : ''}`}><span className="online-dot" />{scanDone ? 'SCAN COMPLETE' : 'READY TO SCAN'}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="sound-toggle"
+                  onClick={() => { if (muted) armAudio(); setMuted(!muted) }}
+                  aria-pressed={muted}
+                  aria-label={muted ? 'Enable celebration sounds' : 'Mute celebration sounds'}
+                  title={muted ? 'Enable celebration sounds' : 'Mute celebration sounds'}
+                >
+                  {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                </button>
+                <span className={`status-chip ${scanDone ? 'status-ready' : ''}`}><span className="online-dot" />{scanDone ? 'SCAN COMPLETE' : 'READY TO SCAN'}</span>
+              </div>
             </div>
 
             <div className="mt-6 border-y border-border py-4">
@@ -260,7 +337,10 @@ export function RentReclaimer() {
 
             <div className="mt-5 flex flex-col gap-2.5">
               {!connected ? (
-                <button className="primary-action" onClick={() => setVisible(true)}><Wallet size={16} /> Connect Phantom</button>
+                <button className="primary-action" onClick={connectWithFallback} disabled={connecting}>
+                  {connecting ? <LoaderCircle className="animate-spin" size={16} /> : <Wallet size={16} />}
+                  {connecting ? 'Connecting…' : 'Connect Phantom'}
+                </button>
               ) : (
                 <button className="primary-action" onClick={scan} disabled={scanning || reclaiming}>
                   {scanning ? <LoaderCircle className="animate-spin" size={16} /> : <RefreshCw size={15} />}

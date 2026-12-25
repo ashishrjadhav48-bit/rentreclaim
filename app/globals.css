@@ -129,6 +129,101 @@
 .status-chip .online-dot { width: 5px; height: 5px; background: #8e9892; box-shadow: none; }
 .status-chip.status-ready .online-dot { background: var(--primary); box-shadow: 0 0 8px #b8f27955; }
 .program-pill { padding: 5px 8px; font-size: 9px; }
+.rpc-settings {
+  border: 1px solid #34423a;
+  border-radius: 11px;
+  background: #121615;
+  padding: 12px;
+}
+.rpc-active {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 9px;
+  letter-spacing: .03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rpc-input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0e1211;
+  padding: 9px 10px;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.rpc-input[aria-invalid="true"] { border-color: #ff7b9c; }
+.rpc-apply {
+  flex: none;
+  border: 1px solid #3a4938;
+  border-radius: 8px;
+  background: #222b20;
+  padding: 0 12px;
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 650;
+}
+.rpc-apply:disabled { cursor: default; opacity: .45; }
+.rpc-error { color: #ff9ab2; }
+.sound-toggle {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #171d1b;
+  color: var(--primary);
+}
+.sound-toggle:hover { border-color: #668552; background: #222b20; }
+.celebration-toast {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+  z-index: 50;
+  display: flex;
+  width: min(390px, calc(100vw - 36px));
+  align-items: center;
+  gap: 12px;
+  overflow: hidden;
+  border: 1px solid #b8f279;
+  border-radius: 14px;
+  background: #182019;
+  padding: 14px 16px;
+  box-shadow: 0 0 0 1px #b8f27922, 0 12px 50px #b8f2792c, 0 18px 54px #0009;
+  animation: celebration-in .32s cubic-bezier(.18,.78,.22,1.1) both;
+}
+.celebration-toast-icon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  place-items: center;
+  border-radius: 10px;
+  background: #b8f27922;
+  color: #b8f279;
+}
+.celebration-toast-sheen {
+  position: absolute;
+  top: -30px;
+  right: -18px;
+  width: 80px;
+  height: 90px;
+  background: #b8f27916;
+  filter: blur(18px);
+  pointer-events: none;
+}
+@keyframes celebration-in {
+  from { opacity: 0; transform: translateY(-12px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .celebration-toast { animation: none; }
+  *, *::before, *::after { scroll-behavior: auto !important; }
+}
 .fee-destination {
   display: flex;
   align-items: center;
