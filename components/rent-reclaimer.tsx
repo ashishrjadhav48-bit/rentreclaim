@@ -1,8 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useConnection, useWallet } from '@solana/wallet-adapter-react'
-import { useWalletModal } from '@solana/wallet-adapter-react-ui'
+import { useCallback, useMemo, useState } from 'react'
+import { Connection } from '@solana/web3.js'
 import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
@@ -43,48 +42,26 @@ function shortKey(key: string, start = 5, end = 5) {
   return `${key.slice(0, start)}…${key.slice(-end)}`
 }
 
+type PhantomProvider = {
+  connect: () => Promise<{ publicKey: PublicKey }>
+  disconnect: () => Promise<void>
+  signAndSendTransaction: (
+    transaction: Transaction,
+    options?: { skipPreflight?: boolean; preflightCommitment?: 'confirmed' },
+  ) => Promise<{ signature: string }>
+}
+
+declare global {
+  interface Window {
+    phantom?: { solana?: PhantomProvider }
+  }
+}
+
 export function RentReclaimer() {
-  const { connection } = useConnection()
-  const { publicKey, connected, connecting, sendTransaction, disconnect, select } = useWallet()
-  const { setVisible } = useWalletModal()
   const { rpcUrl, rpcDraft, rpcError, setRpcDraft, applyRpcUrl } = useRpcSettings()
   const { muted, setMuted, toast, armAudio, celebrate } = useCelebrations()
-  const previousConnected = useRef(connected)
-  const adapterModalOpened = useRef(false)
-
-  useEffect(() => {
-    if (connected && !previousConnected.current) {
-      celebrate('Wallet connected', 'Phantom is connected. Let’s find your locked SOL.')
-    }
-    previousConnected.current = connected
-  }, [connected, celebrate])
-
-  const connectWithFallback = useCallback(() => {
-    armAudio()
-    setNotice('')
-    adapterModalOpened.current = false
-    const modalObserver = new MutationObserver(() => {
-      if (document.querySelector('[role="dialog"]')) adapterModalOpened.current = true
-    })
-    modalObserver.observe(document.body, { childList: true, subtree: true })
-    setVisible(true)
-    window.setTimeout(async () => {
-      modalObserver.disconnect()
-      if (connected || adapterModalOpened.current || document.querySelector('[role="dialog"]')) return
-      const phantom = (window as Window & { solana?: { isPhantom?: boolean; connect: () => Promise<unknown> } }).solana
-      if (!phantom?.isPhantom) {
-        setNotice('Phantom was not detected. Install or unlock the Phantom extension, then try again.')
-        return
-      }
-      try {
-        select('Phantom' as NonNullable<Parameters<typeof select>[0]>)
-        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
-        await phantom.connect()
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : 'Phantom connection was cancelled or failed.')
-      }
-    }, 350)
-  }, [armAudio, connected, select, setVisible])
+  const [publicKey, setPublicKey] = useState<string | null>(null)
+  const [connecting, setConnecting] = useState(false)
   const [accounts, setAccounts] = useState<ReclaimableAccount[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [scanning, setScanning] = useState(false)
@@ -92,6 +69,9 @@ export function RentReclaimer() {
   const [notice, setNotice] = useState('')
   const [scanDone, setScanDone] = useState(false)
   const [completed, setCompleted] = useState(0)
+  const connected = Boolean(publicKey)
+  const ownerPublicKey = useMemo(() => publicKey ? new PublicKey(publicKey) : null, [publicKey])
+  const connection = useMemo(() => new Connection(rpcUrl, 'confirmed'), [rpcUrl])
 
   const selectedAccounts = useMemo(
     () => accounts.filter((account) => selected.has(account.address.toBase58())),
@@ -105,8 +85,7 @@ export function RentReclaimer() {
   }, 0)
   const net = reclaimable - fee
 
-  const scan = useCallback(async () => {
-    if (!publicKey) return
+  const scan = useCallback(async (owner: PublicKey) => {
     armAudio()
     setScanning(true)
     setNotice('')
@@ -115,13 +94,13 @@ export function RentReclaimer() {
     setScanDone(false)
     try {
       const results = await Promise.all(PROGRAMS.map(async ({ id, name }) => {
-        const response = await connection.getParsedTokenAccountsByOwner(publicKey, { programId: id }, 'confirmed')
+        const response = await connection.getParsedTokenAccountsByOwner(owner, { programId: id }, 'confirmed')
         return Promise.all(response.value.map(async ({ pubkey, account }) => {
           const parsed = account.data.parsed?.info
           const tokenAmount = parsed?.tokenAmount
           const rawAmount = tokenAmount?.amount
           const closeAuthority = parsed?.closeAuthority as string | null | undefined
-          if (rawAmount !== '0' || (closeAuthority && closeAuthority !== publicKey.toBase58())) return null
+          if (rawAmount !== '0' || (closeAuthority && closeAuthority !== owner.toBase58())) return null
 
           const extensions = parsed?.extensions as Array<{ extension?: string; state?: { withheldAmount?: string } }> | undefined
           const hasWithheldFees = extensions?.some((extension) =>
@@ -153,7 +132,39 @@ export function RentReclaimer() {
     } finally {
       setScanning(false)
     }
-  }, [armAudio, celebrate, connection, publicKey])
+  }, [armAudio, celebrate, connection])
+
+  const connectPhantom = useCallback(async () => {
+    armAudio()
+    setConnecting(true)
+    setNotice('')
+    try {
+      if (!window.phantom?.solana) {
+        throw new Error('Phantom was not detected. Install or unlock the Phantom extension, then try again.')
+      }
+      const resp = await window.phantom.solana.connect()
+      const connectedKey = resp.publicKey.toString()
+      setPublicKey(connectedKey)
+      celebrate('Wallet connected', 'Phantom is connected. Let’s find your locked SOL.')
+      await scan(new PublicKey(connectedKey))
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Phantom connection was cancelled or failed.')
+    } finally {
+      setConnecting(false)
+    }
+  }, [armAudio, celebrate, scan])
+
+  const disconnectPhantom = useCallback(async () => {
+    try {
+      await window.phantom?.solana?.disconnect()
+    } finally {
+      setPublicKey(null)
+      setAccounts([])
+      setSelected(new Set())
+      setScanDone(false)
+      setNotice('')
+    }
+  }, [])
 
   const updateRpcEndpoint = () => {
     if (applyRpcUrl()) {
@@ -174,7 +185,7 @@ export function RentReclaimer() {
   }
 
   const reclaim = async () => {
-    if (!publicKey || !selectedAccounts.length || !sendTransaction) return
+    if (!ownerPublicKey || !selectedAccounts.length) return
     armAudio()
     setReclaiming(true)
     setCompleted(0)
@@ -186,11 +197,13 @@ export function RentReclaimer() {
         batches.push(selectedAccounts.slice(index, index + 14))
       }
       let confirmedCount = 0
+      const phantom = window.phantom?.solana
+      if (!phantom) throw new Error('Phantom is no longer available. Reconnect your wallet and try again.')
       for (const batch of batches) {
         for (const expected of batch) {
           const fresh = await connection.getParsedAccountInfo(expected.address, 'confirmed')
           const parsed = (fresh.value?.data as { parsed?: { info?: { tokenAmount?: { amount?: string }; closeAuthority?: string | null } } } | null)?.parsed?.info
-          if (!fresh.value || fresh.value.lamports !== expected.lamports || parsed?.tokenAmount?.amount !== '0' || (parsed.closeAuthority && parsed.closeAuthority !== publicKey.toBase58())) {
+          if (!fresh.value || fresh.value.lamports !== expected.lamports || parsed?.tokenAmount?.amount !== '0' || (parsed.closeAuthority && parsed.closeAuthority !== ownerPublicKey.toBase58())) {
             throw new Error('An account changed since the scan. No more transactions were sent. Scan again to refresh exact amounts.')
           }
         }
@@ -198,19 +211,19 @@ export function RentReclaimer() {
         const batchFee = Math.floor(batchRent / 10)
         const transaction = new Transaction()
         for (const account of batch) {
-          transaction.add(createCloseAccountInstruction(account.address, publicKey, publicKey, [], account.program))
+          transaction.add(createCloseAccountInstruction(account.address, ownerPublicKey, ownerPublicKey, [], account.program))
         }
         if (batchFee > 0) {
           transaction.add(SystemProgram.transfer({
-            fromPubkey: publicKey,
+            fromPubkey: ownerPublicKey,
             toPubkey: FEE_WALLET,
             lamports: batchFee,
           }))
         }
         const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed')
-        transaction.feePayer = publicKey
+        transaction.feePayer = ownerPublicKey
         transaction.recentBlockhash = blockhash
-        const signature = await sendTransaction(transaction, connection, { skipPreflight: false, preflightCommitment: 'confirmed' })
+        const { signature } = await phantom.signAndSendTransaction(transaction, { skipPreflight: false, preflightCommitment: 'confirmed' })
         const confirmation = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, 'confirmed')
         if (confirmation.value.err) throw new Error(`Transaction ${shortKey(signature)} failed on-chain.`)
         confirmedCount += batch.length
@@ -218,7 +231,7 @@ export function RentReclaimer() {
         celebrate('Rent reclaimed!', `${batch.length} account${batch.length === 1 ? '' : 's'} confirmed · ${sol(batchRent - batchFee)} SOL returned after the platform fee.`)
       }
       setNotice(`Done. ${confirmedCount} account${confirmedCount === 1 ? '' : 's'} closed successfully. Net rent returned: ${sol(net)} SOL.`)
-      await scan()
+      await scan(ownerPublicKey)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'The reclaim was not completed. Check your wallet and try again.')
     } finally {
@@ -226,7 +239,7 @@ export function RentReclaimer() {
     }
   }
 
-  const walletLabel = publicKey ? `${publicKey.toBase58().slice(0, 4)}…${publicKey.toBase58().slice(-4)}` : 'Connect wallet'
+  const walletLabel = publicKey ? `${publicKey.slice(0, 4)}…${publicKey.slice(-4)}` : 'Connect Phantom'
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -246,12 +259,14 @@ export function RentReclaimer() {
           <div className="flex items-center gap-3">
             {connected && <span className="hidden items-center gap-2 text-xs text-muted-foreground sm:flex"><span className="online-dot" /> Mainnet</span>}
             {connected ? (
-              <button className="wallet-button" onClick={() => disconnect()} aria-label={`Disconnect ${walletLabel}`}>
+                <button className="wallet-button" onClick={disconnectPhantom} aria-label={`Disconnect ${walletLabel}`}>
+
                 <span className="wallet-dot" />{walletLabel}<ChevronDown size={14} />
               </button>
             ) : (
-              <button className="wallet-button" onClick={connectWithFallback} disabled={connecting}>
-                <Wallet size={15} />{connecting ? 'Connecting…' : 'Connect wallet'}
+                <button className="wallet-button" onClick={connectPhantom} disabled={connecting}>
+                  <Wallet size={15} />{connecting ? 'Connecting…' : 'Connect Phantom'}
+
               </button>
             )}
           </div>
@@ -337,12 +352,12 @@ export function RentReclaimer() {
 
             <div className="mt-5 flex flex-col gap-2.5">
               {!connected ? (
-                <button className="primary-action" onClick={connectWithFallback} disabled={connecting}>
+                <button className="primary-action" onClick={connectPhantom} disabled={connecting}>
                   {connecting ? <LoaderCircle className="animate-spin" size={16} /> : <Wallet size={16} />}
                   {connecting ? 'Connecting…' : 'Connect Phantom'}
                 </button>
               ) : (
-                <button className="primary-action" onClick={scan} disabled={scanning || reclaiming}>
+                <button className="primary-action" onClick={() => ownerPublicKey && scan(ownerPublicKey)} disabled={scanning || reclaiming}>
                   {scanning ? <LoaderCircle className="animate-spin" size={16} /> : <RefreshCw size={15} />}
                   {scanning ? 'Scanning token accounts…' : scanDone ? 'Scan again' : 'Scan empty accounts'}
                 </button>
